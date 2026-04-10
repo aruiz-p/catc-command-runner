@@ -1,0 +1,10 @@
+{
+  "hostnames": [
+    "BOLT.cisco.com",
+    "COMPANION.cisco.com"
+  ],
+  "commands": [
+    "show version",
+    "show ip interface brief"
+  ]
+}
