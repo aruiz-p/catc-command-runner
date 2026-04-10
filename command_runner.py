@@ -41,6 +41,7 @@ from requests.auth import HTTPBasicAuth  # for Basic Auth
 urllib3.disable_warnings(InsecureRequestWarning)  # disable insecure https warnings
 
 MAX_TOTAL_COMMANDS = 5
+TASK_POLL_TIMEOUT_SECONDS = 120
 
 
 def pprint(json_data):
@@ -149,6 +150,26 @@ def get_content_file_id(file_id, dnac_url, dnac_jwt_token):
     return response_json
 
 
+def extract_file_id(progress):
+    """
+    Extract fileId from task progress payload.
+    :param progress: task progress string
+    :return: fileId string or None if unavailable
+    """
+    if not isinstance(progress, str) or not progress.strip():
+        return None
+
+    try:
+        progress_data = json.loads(progress)
+    except json.JSONDecodeError:
+        return None
+
+    if not isinstance(progress_data, dict):
+        return None
+
+    return progress_data.get('fileId')
+
+
 def get_output_command_runner(commands, device_name, device_id, dnac_url, dnac_jwt_token):
     """
     This function will return command runner output for all CLI commands in {commands} for the specified device.
@@ -179,9 +200,14 @@ def get_output_command_runner(commands, device_name, device_id, dnac_url, dnac_j
     # get task id status
     # wait 2 second for the command runner task to be started
     time.sleep(2)
-    task_result = check_task_id_output(task_id, dnac_url, dnac_jwt_token)
-    file_info = json.loads(task_result['progress'])
-    file_id = file_info['fileId']
+    try:
+        task_result = check_task_id_output(task_id, dnac_url, dnac_jwt_token)
+    except (ValueError, TimeoutError) as error:
+        return 'error', str(error)
+
+    file_id = extract_file_id(task_result.get('progress'))
+    if not file_id:
+        return 'error', 'DNA Center task completed without a fileId in task progress'
 
     # get output from file
     time.sleep(2)  # wait for 2 seconds for the file to be ready
@@ -200,18 +226,31 @@ def check_task_id_output(task_id, dnac_url, dnac_jwt_token):
     """
     url = dnac_url + '/dna/intent/api/v1/task/' + task_id
     header = {'content-type': 'application/json', 'x-auth-token': dnac_jwt_token}
-    completed = 'no'
-    while completed == 'no':
-        try:
-            task_response = requests.get(url, headers=header, verify=False)
-            task_json = task_response.json()
-            task_output = task_json['response']
-            # check if file id available in output
-            file_info = json.loads(task_output['progress'])
-            completed = 'yes'
-        finally:
+    for _ in range(TASK_POLL_TIMEOUT_SECONDS):
+        task_response = requests.get(url, headers=header, verify=False)
+        task_json = task_response.json()
+        task_output = task_json.get('response', {})
+
+        if not isinstance(task_output, dict):
             time.sleep(1)
-    return task_output
+            continue
+
+        progress = task_output.get('progress', '')
+        file_id = extract_file_id(progress)
+        if file_id:
+            return task_output
+
+        error_detail = task_output.get('failureReason') or task_output.get('errorCode')
+        if error_detail:
+            raise ValueError('Command runner task failed: {0}'.format(error_detail))
+
+        # Some task progress values are plain text while work is pending.
+        if isinstance(progress, str) and progress.strip().lower().startswith('error'):
+            raise ValueError('Command runner task failed: {0}'.format(progress.strip()))
+
+        time.sleep(1)
+
+    raise TimeoutError('Timed out waiting for command runner task to produce file output')
 
 
 def load_batch_request(json_path):

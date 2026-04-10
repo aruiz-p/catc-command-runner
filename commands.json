@@ -5,6 +5,7 @@
   ],
   "commands": [
     "show version",
-    "show ip interface brief"
+    "show ip interface brief",
+    "show tech"
   ]
 }
